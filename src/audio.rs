@@ -1,4 +1,4 @@
-//! ADX version 3 music and the PHDp sample tables in MMP banks.
+//! ADX version 3 music, version 4 Sofdec soundtracks and the PHDp sample tables in MMP banks.
 use crate::{half, take, word};
 use anyhow::{Context, Result, ensure};
 
@@ -99,12 +99,12 @@ impl Sample<'_> {
 pub fn adx(data: &[u8]) -> Result<Pcm> {
     let head = take(data, 0, 20)?;
     ensure!(
-        head[..2] == [128, 0] && head[4..8] == [3, 18, 4, 2] && head[18..20] == [3, 0],
-        "expected stereo ADX v3"
+        head[..2] == [128, 0] && head[4..8] == [3, 18, 4, 2] && matches!(head[18..20], [3 | 4, 0]),
+        "expected unencrypted stereo ADX v3 or v4"
     );
     let start = u16::from_be_bytes(head[2..4].try_into()?) as usize + 4;
     ensure!(
-        start >= 26 && take(data, start - 6, 6)? == b"(c)CRI",
+        start >= if head[18] == 4 { 38 } else { 26 } && take(data, start - 6, 6)? == b"(c)CRI",
         "bad ADX offset"
     );
     let rate = u32::from_be_bytes(head[8..12].try_into()?);
@@ -162,6 +162,25 @@ mod tests {
         let sound = sample.decode().unwrap();
         assert_eq!(sound.samples.len(), 28);
         assert_eq!(&sound.samples[..2], &[-8, -1]);
+    }
+    #[test]
+    fn sofdec_soundtrack_uses_declared_data_offset_and_sample_count() {
+        let mut adx4 = [0u8; 100];
+        adx4[..8].copy_from_slice(&[128, 0, 0, 60, 3, 18, 4, 2]);
+        adx4[8..12].copy_from_slice(&48000u32.to_be_bytes());
+        adx4[12..16].copy_from_slice(&1u32.to_be_bytes());
+        adx4[16..20].copy_from_slice(&[1, 244, 4, 0]);
+        adx4[58..64].copy_from_slice(b"(c)CRI");
+        adx4[64..67].copy_from_slice(&[0, 2, 0x50]);
+        adx4[82..85].copy_from_slice(&[0, 3, 0xd0]);
+        let out = adx(&adx4).unwrap();
+        assert_eq!(out.samples, [10, -9]);
+        assert!(adx(&adx4[..99]).is_err());
+        adx4[19] = 8;
+        assert!(adx(&adx4).is_err());
+        adx4[19] = 0;
+        adx4[18] = 5;
+        assert!(adx(&adx4).is_err());
     }
     #[test]
     fn truncated_banks() {
