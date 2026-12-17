@@ -214,7 +214,7 @@ impl<'a> Gallery<'a> {
                     "Objects"
                 };
                 let path = format!("models/{}.js", id.replace('/', "-"));
-                let span = scene::write(&self.out.join(&path), &m, &pictures, e.group == 3)?;
+                let span = scene::write(&self.out.join(&path), &m, &pictures, e.group, e.slot)?;
                 let mut meta = format!(
                     "{id} · {} triangles · {} bones",
                     m.indices.len() / 3,

@@ -25,6 +25,8 @@ The tested US disc has 24 fighter entries, 116 costume and detail variants and 2
 
 Models use bind poses. Clothing, hair, equipment offsets, highlights and transparency can differ from gameplay. The viewer places static stage groups with the disc’s draw matrices and displays meshes and effect sheets. Stage controllers, gallery animation playback, lighting passes and effect timing remain under investigation. The pack preserves the original records for further decoding. Other regional releases have not been validated.
 
+The texture decoder keeps the GS upload rectangle separate from the displayed size. Rectangular 4-bit textures within a single page use the transposed block layout. Regenerate an older gallery to refresh the PNGs and models. The engine reads the original texture banks directly from existing packs.
+
 The gallery shows each fighter’s US profile height beside the full model span. See the [height comparison](docs/fighter-heights.md) for the PS2 and Japanese arcade figures and how clothing affects the measurements.
 
 ## Development

@@ -13,7 +13,8 @@ pub fn write(
     path: &Path,
     m: &Model,
     png: &HashMap<usize, (Vec<u8>, Vec<u8>)>,
-    stage: bool,
+    group: usize,
+    slot: usize,
 ) -> Result<f32> {
     let mut vertices = Vec::new();
     let mut groups = BTreeMap::<(Option<usize>, u8), Vec<u8>>::new();
@@ -42,7 +43,13 @@ pub fn write(
         .iter()
         .filter_map(|((tex, material), indices)| {
             let pix = tex.and_then(|id| png.get(&id));
-            let surface = model::diffuse(stage, *material, pix.map(|(_, data)| data.as_slice()));
+            let surface = model::surface(
+                group,
+                slot,
+                *tex,
+                *material,
+                pix.map(|(_, data)| data.as_slice()),
+            );
             if surface == model::Surface::Omit {
                 return None;
             }
