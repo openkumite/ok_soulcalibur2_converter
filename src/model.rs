@@ -69,12 +69,27 @@ fn skeleton(b: &[u8]) -> Result<Vec<Joint>> {
             let name = b.get(name..).context("joint name")?;
             let name = &name[..name.len().min(64)];
             let parent = b[a + 61];
+            let mut rotation = vec3(b, a + 32)?;
+            if b[a + 63] == 3 {
+                // Facial controllers have a separate rest orientation. In
+                // particular the jaw's local Z points forward in head space.
+                // The same bytes in swing joints contain lengths, not angles.
+                let rest = vec3(b, a)?;
+                if rotation == Vec3::ZERO {
+                    rotation = rest;
+                } else if rest != Vec3::ZERO {
+                    let q =
+                        |v: Vec3| Quat::from_euler(EulerRot::ZYX, v.z * TAU, v.y * TAU, v.x * TAU);
+                    let (z, y, x) = (q(rotation) * q(rest)).to_euler(EulerRot::ZYX);
+                    rotation = Vec3::new(x, y, z) / TAU;
+                }
+            }
             Ok(Joint {
                 name: String::from_utf8_lossy(name.split(|c| *c == 0).next().unwrap_or_default())
                     .into_owned(),
                 parent: (parent != 255).then_some(parent as usize),
                 translation: vec3(b, a + 16)?,
-                rotation: vec3(b, a + 32)?,
+                rotation,
             })
         })
         .collect()
@@ -573,6 +588,44 @@ pub fn read(data: &[u8], images: &[Texture<'_>]) -> Result<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn facial_rest_axes_turn_the_lower_lip_forward_and_down() {
+        let mut bytes = [0u8; 192];
+        bytes[10] = 2;
+        bytes[16] = 64;
+        let put = |b: &mut [u8], at: usize, v: f32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        put(&mut bytes, 64, 0.25);
+        put(&mut bytes, 72, 0.25);
+        bytes[64 + 61] = 255;
+        bytes[64 + 63] = 3;
+        bytes[128 + 63] = 3;
+        put(&mut bytes, 128 + 20, -0.037);
+        put(&mut bytes, 128 + 24, 0.076);
+        let jaw = world(&skeleton(&bytes).unwrap()).unwrap();
+        assert!(
+            jaw[1]
+                .w_axis
+                .truncate()
+                .abs_diff_eq(Vec3::new(0.076, 0., -0.037), 1e-6)
+        );
+        bytes[64 + 63] = 11;
+        let swing = world(&skeleton(&bytes).unwrap()).unwrap();
+        assert_eq!(swing[0], Mat4::IDENTITY);
+    }
+
+    #[test]
+    fn facial_rotation_acts_in_the_parent_frame_after_rest_orientation() {
+        let mut bytes = [0u8; 128];
+        bytes[10] = 1;
+        bytes[16] = 64;
+        bytes[64 + 61] = 255;
+        bytes[64 + 63] = 3;
+        bytes[64..68].copy_from_slice(&0.25f32.to_le_bytes());
+        bytes[104..108].copy_from_slice(&0.25f32.to_le_bytes());
+        let basis = skeleton(&bytes).unwrap()[0].local();
+        assert!(basis.transform_vector3(Vec3::Z).abs_diff_eq(Vec3::X, 1e-6));
+    }
+
     #[test]
     fn costume_alpha_belongs_to_the_binding_not_the_pixels() {
         let mut packet = [0u8; 80];
