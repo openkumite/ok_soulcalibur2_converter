@@ -1,0 +1,144 @@
+//! Soulcalibur II PS2 texture banks. DMA references are relative to each bank,
+//! including the banks embedded in model sections. A transfer may span several
+//! REF tags. The GS reinterprets 32-bit uploads as indexed texels on draw.
+#[path = "gs.rs"]
+mod gs;
+use crate::{half, take, word};
+use anyhow::{Context, Result, ensure};
+
+pub struct Texture<'a> {
+    pub index: usize,
+    pub w: u32,
+    pub h: u32,
+    pub bits: u8,
+    pub tbp: usize,
+    pub cbp: usize,
+    pages: u32,
+    pixels: &'a [u8],
+    palette: &'a [u8],
+}
+impl Texture<'_> {
+    pub fn decode(&self) -> Vec<u8> {
+        gs::decode(self)
+    }
+}
+struct Upload<'a> {
+    addr: usize,
+    w: usize,
+    h: usize,
+    bw: usize,
+    fmt: usize,
+    data: &'a [u8],
+    next: usize,
+}
+fn upload(bytes: &[u8], at: usize) -> Result<Upload<'_>> {
+    ensure!(
+        word(bytes, at)? == 0x10000006
+            && word(bytes, at + 40)? == 0x50
+            && word(bytes, at + 72)? == 0x52,
+        "missing texture upload"
+    );
+    let dst = word(bytes, at + 36)?;
+    let (w, h) = (word(bytes, at + 64)?, word(bytes, at + 68)?);
+    ensure!(
+        (1..=1024).contains(&w) && (1..=1024).contains(&h),
+        "invalid dimensions"
+    );
+    let mut pos = at + 0x70;
+    let offset = word(bytes, pos + 4)?;
+    let mut len = 0;
+    loop {
+        let t = word(bytes, pos)?;
+        ensure!(
+            t >> 28 == 3
+                && word(bytes, pos + 4)? == offset.checked_add(len).context("bad image offset")?,
+            "invalid DMA chain"
+        );
+        len += (t & 0xffff) * 16;
+        pos += 16;
+        if word(bytes, pos)? != 0x10000001 {
+            break;
+        }
+        pos += 32;
+    }
+    let data = take(bytes, offset, len)?;
+    ensure!(len >= w * h * 4, "short transfer");
+    Ok(Upload {
+        addr: dst & 0x3fff,
+        w,
+        h,
+        bw: (dst >> 16) & 63,
+        fmt: (dst >> 24) & 63,
+        data,
+        next: pos,
+    })
+}
+fn parse(b: &[u8], i: usize, a: usize) -> Result<Texture<'_>> {
+    let pix = upload(b, a)?;
+    ensure!(pix.fmt == 0, "non-colour upload");
+    let mut next = pix.next;
+    let mut pal = None;
+    while word(b, next)? == 0x10000006 {
+        let u = upload(b, next)?;
+        next = u.next;
+        // MIP levels are uploaded between the base level and the CLUT.
+        pal = Some(u);
+    }
+    let cbp = pal.as_ref().map_or(0, |p| p.addr);
+    let (bits, w, h, palette) = match pal {
+        Some(t) if t.w == 8 && t.h == 2 => (4, pix.w * 2, pix.h * 4, t.data),
+        Some(t) if t.w == 16 && t.h == 16 => (8, pix.w * 2, pix.h * 2, t.data),
+        None => (32, pix.w, pix.h, &b[0..0]),
+        _ => anyhow::bail!("multi-level upload"),
+    };
+    ensure!(w <= 1024 && h <= 1024 && pix.bw > 0, "oversized texture");
+    Ok(Texture {
+        index: i,
+        tbp: pix.addr,
+        cbp,
+        w: w as u32,
+        h: h as u32,
+        bits,
+        pages: pix.bw as u32,
+        pixels: pix.data,
+        palette,
+    })
+}
+pub fn bank(data: &[u8]) -> Option<&[u8]> {
+    let p = if data.starts_with(&[8, 12]) {
+        word(data, 20).ok()?
+    } else {
+        0
+    };
+    let b = data.get(p..)?;
+    (matches!(b.get(0..4), Some([2, 4, 4 | 6, 0]))).then_some(b)
+}
+pub fn textures(data: &[u8]) -> Result<Vec<Texture<'_>>> {
+    let Some(b) = bank(data) else {
+        return Ok(vec![]);
+    };
+    let table = word(b, 8)?;
+    let mut images = Vec::new();
+    let mut ordinal = 0;
+    for group in 0..b[4] as usize {
+        let r = table.checked_add(group * 12).context("invalid page")?;
+        take(b, r, 12)?;
+        let start = word(b, r)?;
+        let count = half(b, r + 8)?;
+        ensure!(
+            count <= 1024 && ordinal + count <= 4096,
+            "too many textures"
+        );
+        take(b, start, count * 16)?;
+        for j in 0..count {
+            let ptr = word(b, start + 16 * j + 4)?;
+            if ptr < b.len()
+                && let Ok(t) = parse(b, ordinal, ptr)
+            {
+                images.push(t)
+            }
+            ordinal += 1;
+        }
+    }
+    Ok(images)
+}

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; media-src 'self'; script-src 'self'; style-src 'self'">
+<title>Soulcalibur II · Disc gallery</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div><p class="eyebrow">OpenKumite &nbsp; / &nbsp; Disc gallery</p><h1>Soulcalibur II</h1></div><span>PlayStation 2 &nbsp; / &nbsp; SLUS-20643</span></header>
+<nav aria-label="Resources"></nav>
+<main>
+<section aria-label="Browse">
+<div class="search"><input type="search" aria-label="Filter records" placeholder="Find a fighter or file…"><small id="count"></small></div>
+<div id="list"></div>
+<div class="pages"><button id="prev">← Previous</button><small id="page"></small><button id="next">Next →</button></div>
+</section>
+<article>
+<div id="stage">
+<canvas tabindex="0" aria-label="3D view. Drag to rotate or use the arrow keys." hidden></canvas>
+<img id="preview" alt="" hidden>
+<video controls playsinline hidden></video>
+<audio controls hidden></audio>
+<p id="status" role="status"></p>
+</div>
+<div class="caption"><div><h2></h2><span id="subtitle"></span></div>
+<div id="tools"><button id="minus" aria-label="Zoom out">−</button><button id="reset">Reset</button><button id="plus" aria-label="Zoom in">+</button></div>
+<a id="raw" download>Save file ↓</a></div>
+<small id="tip"></small>
+</article>
+</main>
+<script src="catalog.js"></script>
+<script src="scene.js"></script>
+<script src="gallery.js"></script>
+</body>
+</html>

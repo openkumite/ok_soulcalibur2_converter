@@ -1,0 +1,25 @@
+[package]
+name = "ok_soulcalibur2_converter"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Local Soulcalibur II PS2 disc reader and offline resource gallery for OpenKumite"
+
+[[bin]]
+name = "okconv-sc2"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+cli = ["dep:image", "dep:sha2", "dep:base64"]
+
+[dependencies]
+anyhow = "1"
+ok_converter_common = { git = "https://github.com/openkumite/ok_converter_common", branch = "main", default-features = false, features = ["disc"] }
+serde_json = "1"
+image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
+sha2 = { version = "0.11", optional = true }
+base64 = { version = "0.22", optional = true }
+glam = { version = "=0.34.3", features = ["libm", "scalar-math"] }
