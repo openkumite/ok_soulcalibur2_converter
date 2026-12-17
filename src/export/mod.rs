@@ -41,6 +41,7 @@ fn wav(path: &Path, pcm: audio::Pcm) -> Result<()> {
 pub struct Gallery<'a> {
     out: &'a Path,
     fighters: &'a [Fighter],
+    heights: Vec<Option<String>>,
     samples: HashMap<([u8; 32], u32), String>,
     images: HashMap<[u8; 32], String>,
     items: Vec<Value>,
@@ -54,6 +55,7 @@ impl<'a> Gallery<'a> {
         Ok(Self {
             out,
             fighters,
+            heights: Vec::new(),
             samples: HashMap::new(),
             images: HashMap::new(),
             items: vec![],
@@ -90,6 +92,18 @@ impl<'a> Gallery<'a> {
         let title = self.name(e);
         let base = format!("{}/{}", e.group, e.slot);
         let sections = archive::sections(bytes);
+        // Group 2 is read before the model records in group 4.
+        if (e.group, e.slot) == (2, 503) {
+            self.heights = (0..self.fighters.len())
+                .map(|i| {
+                    ok_soulcalibur2_converter::profile::height(
+                        sections.first().copied().unwrap_or_default(),
+                        i,
+                    )
+                    .map(|v| v.map(str::to_owned))
+                })
+                .collect::<Result<_>>()?;
+        }
         self.items.push(json!([
             "Archive",
             title,
@@ -200,23 +214,28 @@ impl<'a> Gallery<'a> {
                     "Objects"
                 };
                 let path = format!("models/{}.js", id.replace('/', "-"));
-                scene::write(&self.out.join(&path), &m, &pictures, e.group == 3)?;
+                let span = scene::write(&self.out.join(&path), &m, &pictures, e.group == 3)?;
+                let mut meta = format!(
+                    "{id} · {} triangles · {} bones",
+                    m.indices.len() / 3,
+                    m.joints.len()
+                );
+                if kind == "Fighters"
+                    && let Some((i, _)) = owner(e.slot)
+                {
+                    let height = self
+                        .heights
+                        .get(i)
+                        .and_then(Option::as_deref)
+                        .unwrap_or("Not listed");
+                    meta = format!("US profile height {height} · Bind pose {span:.1} cm · {meta}");
+                }
                 let order = if e.group == 4 {
                     owner(e.slot).map_or(0, |(_, v)| v)
                 } else {
                     0
                 };
-                self.items.push(json!([
-                    kind,
-                    title,
-                    format!(
-                        "{id} · {} triangles · {} bones",
-                        m.indices.len() / 3,
-                        m.joints.len()
-                    ),
-                    path,
-                    order
-                ]));
+                self.items.push(json!([kind, title, meta, path, order]));
             }
         }
         Ok(())

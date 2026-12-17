@@ -14,7 +14,7 @@ pub fn write(
     m: &Model,
     png: &HashMap<usize, (Vec<u8>, Vec<u8>)>,
     stage: bool,
-) -> Result<()> {
+) -> Result<f32> {
     let mut vertices = Vec::new();
     let mut groups = BTreeMap::<(Option<usize>, u8), Vec<u8>>::new();
     let pose = m.pose(&model::world(&m.joints)?)?;
@@ -57,5 +57,10 @@ pub fn write(
         .collect();
     let data = json!({"vertices":STANDARD.encode(vertices),"groups":groups});
     fs::write(path, format!("loadScene(document.currentScript,{data});"))?;
-    Ok(())
+    let (low, high) = pose
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), (p, _)| {
+            (lo.min(p.y), hi.max(p.y))
+        });
+    Ok((high - low) * 100.0)
 }
