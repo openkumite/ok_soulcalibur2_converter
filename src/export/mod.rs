@@ -178,7 +178,7 @@ impl<'a> Gallery<'a> {
                     if png.is_empty() {
                         png = fs::read(self.out.join(path))?;
                     }
-                    pictures.insert(t.index, png);
+                    pictures.insert(t.index, (png, rgba));
                 }
             }
             if b.starts_with(&[8, 12]) {
@@ -200,7 +200,7 @@ impl<'a> Gallery<'a> {
                     "Objects"
                 };
                 let path = format!("models/{}.js", id.replace('/', "-"));
-                scene::write(&self.out.join(&path), &m, &pictures)?;
+                scene::write(&self.out.join(&path), &m, &pictures, e.group == 3)?;
                 let order = if e.group == 4 {
                     owner(e.slot).map_or(0, |(_, v)| v)
                 } else {

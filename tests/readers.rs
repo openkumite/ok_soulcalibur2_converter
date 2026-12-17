@@ -41,6 +41,7 @@ fn skinning_scales_translation_once() {
     for joint in 0..2 {
         m.weights.push(model::Influence {
             joint,
+            world_space: false,
             position: Vec4::new(0.5, 0., 0., 0.5),
             normal: Vec3::Y * 0.5,
         });
