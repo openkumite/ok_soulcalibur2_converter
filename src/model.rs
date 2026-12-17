@@ -1,0 +1,370 @@
+//! The OLK models carry texture uploads, a skeleton and VIF draw packets.
+//! Skinning is done in each joint's local coordinates. Each contribution already
+//! contains the weight in xyz, so the translation must be multiplied by w too.
+use crate::{half, take, texture::Texture, word};
+use anyhow::{Context, Result, ensure};
+use glam::{EulerRot, Mat4, Quat, Vec2, Vec3, Vec4};
+use std::f32::consts::TAU;
+use std::ops::Range;
+
+fn vec3(b: &[u8], p: usize) -> Result<Vec3> {
+    let v = Vec3::from_slice(&floats::<3>(b, p)?);
+    Ok(v)
+}
+// Some zero-area triangles on the disc (e.g. articulated weapons) carry
+// a quiet NaN instead of a normal. Treat just those normals as unlit.
+fn normal(b: &[u8], a: usize) -> Result<Vec3> {
+    take(b, a, 12)?;
+    Ok(vec3(b, a).unwrap_or(Vec3::ZERO))
+}
+fn floats<const N: usize>(b: &[u8], p: usize) -> Result<[f32; N]> {
+    let mut out = [0.; N];
+    for (x, s) in out.iter_mut().zip(take(b, p, 4 * N)?.as_chunks::<4>().0) {
+        *x = f32::from_le_bytes(*s);
+        ensure!(x.is_finite(), "non-finite vector");
+    }
+    Ok(out)
+}
+#[derive(Clone, Debug)]
+pub struct Joint {
+    pub name: String,
+    pub parent: Option<usize>,
+    pub translation: Vec3,
+    /// Local angles in turns, in X,Y,Z order.
+    pub rotation: Vec3,
+}
+impl Joint {
+    pub fn local(&self) -> Mat4 {
+        let r = self.rotation * TAU;
+        Mat4::from_rotation_translation(
+            Quat::from_euler(EulerRot::ZYX, r.z, r.y, r.x),
+            self.translation,
+        )
+    }
+}
+pub fn world(joints: &[Joint]) -> Result<Vec<Mat4>> {
+    let mut out = Vec::new();
+    for joint in joints {
+        let mut m = joint.local();
+        if let Some(id) = joint.parent {
+            m = *out.get(id).context("invalid joint order")? * m;
+        }
+        ensure!(m.is_finite(), "invalid pose");
+        out.push(m);
+    }
+    if out.is_empty() {
+        out.push(Mat4::IDENTITY);
+    }
+    Ok(out)
+}
+fn skeleton(b: &[u8]) -> Result<Vec<Joint>> {
+    let n = half(b, 10)?;
+    let at = word(b, 16)?;
+    ensure!(n <= 256, "too many bones");
+    take(b, at, n * 64)?;
+    (0..n)
+        .map(|i| {
+            let a = at + i * 64;
+            let name = word(b, a + 44)?;
+            let name = b.get(name..).context("joint name")?;
+            let name = &name[..name.len().min(64)];
+            let parent = b[a + 61];
+            Ok(Joint {
+                name: String::from_utf8_lossy(name.split(|c| *c == 0).next().unwrap_or_default())
+                    .into_owned(),
+                parent: (parent != 255).then_some(parent as usize),
+                translation: vec3(b, a + 16)?,
+                rotation: vec3(b, a + 32)?,
+            })
+        })
+        .collect()
+}
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Influence {
+    pub joint: u8,
+    pub position: Vec4,
+    pub normal: Vec3,
+}
+#[derive(Debug, Clone)]
+pub struct Vertex {
+    pub weights: Range<usize>,
+    pub uv: Vec2,
+    pub color: Vec4,
+}
+#[derive(Debug)]
+pub struct Draw {
+    pub material: u8,
+    pub group: usize,
+    pub texture: Option<usize>,
+    pub indices: Range<usize>,
+}
+#[derive(Debug, Default)]
+pub struct Model {
+    pub joints: Vec<Joint>,
+    pub vertices: Vec<Vertex>,
+    pub weights: Vec<Influence>,
+    pub indices: Vec<u32>,
+    pub draws: Vec<Draw>,
+    /// Stage controllers use separate records outside the static mesh.
+    pub controllers: usize,
+}
+impl Model {
+    pub fn pose(&self, matrices: &[Mat4]) -> Result<Vec<(Vec3, Vec3)>> {
+        self.vertices
+            .iter()
+            .map(|v| {
+                let mut point = Vec4::ZERO;
+                let mut normal = Vec3::ZERO;
+                for w in self
+                    .weights
+                    .get(v.weights.clone())
+                    .context("influence range")?
+                {
+                    let m = matrices
+                        .get(w.joint as usize)
+                        .context("missing pose joint")?;
+                    point += *m * w.position;
+                    normal += m.transform_vector3(w.normal);
+                }
+                ensure!(
+                    point.is_finite() && normal.is_finite(),
+                    "invalid skinning result"
+                );
+                Ok((point.truncate(), normal.normalize_or_zero()))
+            })
+            .collect()
+    }
+    fn push(&mut self, start: usize, weight: usize, uv: Vec2, color: Vec4, skip: bool) {
+        let i = self.vertices.len() as u32;
+        if i >= start as u32 + 2 && !skip {
+            let flip = (i - start as u32) & 1;
+            self.indices
+                .extend_from_slice(&[i - 2 + flip, i - 1 - flip, i]);
+        }
+        self.vertices.push(Vertex {
+            weights: weight..self.weights.len(),
+            uv,
+            color: color / 128.,
+        });
+    }
+    fn skin(&mut self, b: &[u8], p: usize, remap: &[u8]) -> Result<()> {
+        take(b, p, 32)?;
+        ensure!(b[p + 15] == 0x6c, "expected skin packet");
+        let first = self.vertices.len();
+        let mut a = p + 32;
+        for _ in 0..b[p + 16] {
+            let weight = self.weights.len();
+            loop {
+                let code = half(b, a + 28)?;
+                let joint = *remap
+                    .get((code & 0x7fff) / 4)
+                    .context("joint outside palette")?;
+                let position = Vec4::from_array(floats(b, a)?);
+                let normal = normal(b, a + 16)?;
+                self.weights.push(Influence {
+                    joint,
+                    position,
+                    normal,
+                });
+                a += 32;
+                if code & 0x8000 != 0 {
+                    break;
+                }
+                ensure!(
+                    self.weights.len() - weight < 16,
+                    "unterminated skin weights"
+                );
+            }
+            self.push(
+                first,
+                weight,
+                Vec2::from_array(floats(b, a)?),
+                Vec4::from_array(floats(b, a + 16)?),
+                word(b, a + 12)? != 0,
+            );
+            a += 32;
+        }
+        Ok(())
+    }
+    fn rigid(&mut self, b: &[u8], p: usize, joint: u8) -> Result<()> {
+        take(b, p, 32)?;
+        ensure!(b[p + 7] == 0x6c, "expected rigid packet");
+        let first = self.vertices.len();
+        let mut a = p + 28;
+        let count = b[p + 8] as usize;
+        let mut channel = [None; 5];
+        for _ in 0..4 {
+            let h = take(b, a, 4)?;
+            let slot = h[0] as usize;
+            if !(1..=4).contains(&slot) || h[1] != 128 {
+                break;
+            }
+            ensure!(
+                h[2] as usize == count
+                    && matches!((slot, h[3]), (3, 108) | (4, 104) | (2, 96 | 108) | (1, 100)),
+                "unsupported VIF channel"
+            );
+            let stride = (h[3] - 92) as usize;
+            channel[slot] = Some((a + 4, stride));
+            a += 4 + count * stride;
+            if slot == 1 {
+                break;
+            }
+        }
+        let (xyz, _) = channel[3].context("missing positions")?;
+        for i in 0..count {
+            let pos = xyz + i * 16;
+            let weight = self.weights.len();
+            let normal = if let Some((r, s)) = channel[4] {
+                normal(b, r + i * s)?
+            } else {
+                Vec3::ZERO
+            };
+            self.weights.push(Influence {
+                joint,
+                position: vec3(b, pos)?.extend(1.),
+                normal,
+            });
+            let uv = if let Some((r, s)) = channel[1] {
+                Vec2::from_array(floats(b, r + i * s)?)
+            } else {
+                Vec2::ZERO
+            };
+            let color = match channel[2] {
+                Some((r, 4)) => Vec4::splat(floats::<1>(b, r + 4 * i)?[0]),
+                Some((r, s)) => Vec4::from_array(floats(b, r + i * s)?),
+                None => Vec4::splat(128.),
+            };
+            self.push(first, weight, uv, color, half(b, pos + 12)? & 32768 != 0);
+        }
+        Ok(())
+    }
+}
+struct Reader<'a> {
+    model: Model,
+    b: &'a [u8],
+    images: &'a [Texture<'a>],
+    budget: usize,
+}
+impl Reader<'_> {
+    fn packet(&mut self, p: usize, bones: &[u8], skin: bool) -> Result<()> {
+        self.budget = self.budget.checked_sub(1).context("excessive packets")?;
+        ensure!(
+            self.model.vertices.len() < 750000 && self.model.weights.len() < 1500000,
+            "oversized mesh"
+        );
+        if skin {
+            self.model.skin(self.b, p, bones)
+        } else {
+            self.model.rigid(self.b, p, bones[0])
+        }
+    }
+    fn stream(&mut self, group: usize, mut r: usize, bones: &[u8], skin: bool) -> Result<()> {
+        let b = self.b;
+        let mut texture = None;
+        let mut material = 0;
+        loop {
+            self.budget = self.budget.checked_sub(1).context("excessive commands")?;
+            let head = take(b, r, 2)?;
+            let n = head[1] as usize;
+            let start = self.model.indices.len();
+            match head[0] {
+                0 => break,
+                3 => {
+                    let ptr = word(b, r + 4)?;
+                    take(b, ptr, 40)?;
+                    let tbp = word(b, ptr + 32)? & 0x3fff;
+                    let cbp = (word(b, ptr + 36)? >> 5) & 0x3fff;
+                    texture = self
+                        .images
+                        .iter()
+                        .find(|t| t.tbp == tbp && (t.cbp == cbp || t.bits == 32))
+                        .map(|t| t.index);
+                }
+                2 => self.packet(word(b, r + 4)?, bones, skin)?,
+                5 => {
+                    let mut a = word(b, r + 4)?;
+                    loop {
+                        self.budget = self.budget.checked_sub(1).context("excessive DMA tags")?;
+                        let tag = take(b, a, 16)?;
+                        match tag[3] {
+                            0x30 => self.packet(word(tag, 4)?, bones, skin)?,
+                            0x60 => break,
+                            _ => {}
+                        }
+                        a += 16;
+                    }
+                }
+                7 => material = take(b, r, 3)?[2],
+                1 | 4 | 6 | 8 => {}
+                _ => anyhow::bail!("unsupported draw command {}", head[0]),
+            }
+            let end = self.model.indices.len();
+            if end > start {
+                self.model.draws.push(Draw {
+                    group,
+                    texture,
+                    material,
+                    indices: start..end,
+                });
+            }
+            // RET ends a DMA sublist. Its parent draw stream can have more materials.
+            ensure!(n >= 4, "empty draw command");
+            r += n;
+        }
+        Ok(())
+    }
+}
+pub fn read(data: &[u8], images: &[Texture<'_>]) -> Result<Model> {
+    ensure!(
+        data.starts_with(&[8, 12]) && data.len() <= 32 * 1024 * 1024,
+        "invalid model"
+    );
+    let joints = skeleton(data)?;
+    let mut reader = Reader {
+        model: Model {
+            joints,
+            ..Model::default()
+        },
+        b: data,
+        images,
+        budget: 200_000,
+    };
+    let n = half(data, 8)?;
+    ensure!(n <= 2048, "too many groups");
+    for i in 0..n {
+        let a = word(data, 40 + 4 * i)?;
+        if a == 0 {
+            continue;
+        }
+        let h = take(data, a, 8)?;
+        let (bones, table) = match h[0] {
+            0 => (&h[3..4], a + 8),
+            1 => {
+                ensure!(h[3] <= 32, "long joint list");
+                (take(data, a + 4, h[3] as usize)?, a + 40)
+            }
+            2 => {
+                reader.model.controllers += 1;
+                continue;
+            }
+            _ => anyhow::bail!("invalid model group"),
+        };
+        for j in 0..h[1] as usize {
+            let handle = word(data, table + j * 4)?;
+            let stream = word(take(data, handle, 8)?, 4)?;
+            reader
+                .stream(i, stream, bones, h[0] == 1)
+                .with_context(|| format!("group {i} stream {j}"))?;
+        }
+    }
+    let model = reader.model;
+    ensure!(
+        model
+            .weights
+            .iter()
+            .all(|w| (w.joint as usize) < model.joints.len().max(1)),
+        "invalid vertex joint"
+    );
+    Ok(model)
+}

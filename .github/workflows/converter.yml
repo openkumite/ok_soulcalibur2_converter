@@ -1,0 +1,23 @@
+name: Converter
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown, aarch64-linux-android
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo check --locked --lib --no-default-features --target wasm32-unknown-unknown --target aarch64-linux-android
+      - run: node --check gallery/gallery.js
+      - run: cargo run --locked -- --help
+      - run: node --check gallery/scene.js

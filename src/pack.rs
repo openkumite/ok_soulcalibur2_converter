@@ -1,0 +1,97 @@
+//! A single extraction path for the offline gallery and the engine's VFS.
+use crate::{Fighter, Region, SERIAL, archive, check, fighter_slot, roster};
+use anyhow::{Result, ensure};
+use ok_converter_common::disc::Iso;
+use serde_json::json;
+pub struct Pack {
+    pub fighters: Vec<Fighter>,
+    root: Region,
+    bgm: Region,
+    movie: Region,
+    pub entries: Vec<archive::Entry>,
+    pub tracks: Vec<archive::Stream>,
+    pub movies_index: Vec<archive::Stream>,
+}
+pub enum Record<'a> {
+    Resource(&'a archive::Entry),
+    Music(usize, &'a str),
+    Movie(usize),
+    Manifest,
+}
+impl Pack {
+    pub fn open(iso: &mut Iso) -> Result<Self> {
+        check(iso)?;
+        let fighters = roster(iso)?;
+        let root = Region::find(iso, "ROOT.OLK")?;
+        let entries = archive::olk(iso, &root)?;
+        let bgm = Region::find(iso, "BGM.AFS")?;
+        let movie = Region::find(iso, "MOVIE.AFS")?;
+        let tracks = archive::afs(iso, &bgm)?;
+        let movies_index = archive::afs(iso, &movie)?;
+
+        ensure!(
+            entries.len() == 1107 && tracks.len() == 76 && movies_index.len() == 3,
+            "unexpected US disc layout"
+        );
+        Ok(Self {
+            fighters,
+            root,
+            bgm,
+            movie,
+            entries,
+            tracks,
+            movies_index,
+        })
+    }
+    pub fn extract(
+        &self,
+        iso: &mut Iso,
+        mut write: impl FnMut(Record<'_>, &str, &[u8]) -> Result<()>,
+        log: &dyn Fn(&str),
+    ) -> Result<()> {
+        let Self {
+            fighters,
+            root,
+            bgm,
+            movie,
+            entries,
+            tracks,
+            movies_index,
+        } = self;
+        let mut list = vec![];
+        for (i, e) in entries.iter().enumerate() {
+            if i % 100 == 0 {
+                log(&format!("Resources {i}/{}", entries.len()));
+            }
+            let bytes = root.read(iso, e.bytes.clone())?;
+            let name = format!("olk/{}-{}.bin", e.group, e.slot);
+            list.push(json!([e.group, e.slot, bytes.len()]));
+            write(Record::Resource(e), &name, &bytes)?;
+        }
+        for (i, t) in tracks.iter().enumerate() {
+            if i % 10 == 0 {
+                log(&format!("Music {i}/{}", tracks.len()));
+            }
+            let bytes = bgm.read(iso, t.bytes.clone())?;
+            let name = format!("bgm/{i}.adx");
+            write(Record::Music(i, &t.label), &name, &bytes)?;
+        }
+        for (i, t) in movies_index.iter().enumerate() {
+            let name = format!("movie/{i}.sfd");
+            write(Record::Movie(i), &name, &movie.read(iso, t.bytes.clone())?)?;
+        }
+        let roster: Vec<_> = fighters
+            .iter()
+            .enumerate()
+            .map(|(i, f)| json!({"id":f.id,"name":f.name,"slot":fighter_slot(i)}))
+            .collect();
+        let manifest = json!({"version":1,"serial":SERIAL,"fighters":roster,"records":list,"music":tracks.len(),"movies":movies_index.len()});
+        write(
+            Record::Manifest,
+            "sc2.json",
+            &serde_json::to_vec_pretty(&manifest)?,
+        )?;
+
+        Ok(())
+    }
+}
