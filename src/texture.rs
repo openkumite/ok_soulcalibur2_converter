@@ -13,6 +13,7 @@ pub struct Texture<'a> {
     pub bits: u8,
     pub tbp: usize,
     pub cbp: usize,
+    upload_size: [u32; 2],
     pages: u32,
     pixels: &'a [u8],
     palette: &'a [u8],
@@ -73,6 +74,16 @@ fn upload(bytes: &[u8], at: usize) -> Result<Upload<'_>> {
         next: pos,
     })
 }
+// In one GS page the PSMT4 block table is the transpose of PSMCT32.
+// A 32x32 word transfer fills blocks 0..15, sampled as 128x64 texels.
+// Larger images span a grid of whole pages in ordinary row-major order.
+fn dimensions_4bit(w: usize, h: usize) -> (usize, usize) {
+    if w <= 64 && h <= 32 {
+        (h * 4, w * 2)
+    } else {
+        (w * 2, h * 4)
+    }
+}
 fn parse(b: &[u8], i: usize, a: usize) -> Result<Texture<'_>> {
     let pix = upload(b, a)?;
     ensure!(pix.fmt == 0, "non-colour upload");
@@ -86,7 +97,10 @@ fn parse(b: &[u8], i: usize, a: usize) -> Result<Texture<'_>> {
     }
     let cbp = pal.as_ref().map_or(0, |p| p.addr);
     let (bits, w, h, palette) = match pal {
-        Some(t) if t.w == 8 && t.h == 2 => (4, pix.w * 2, pix.h * 4, t.data),
+        Some(t) if t.w == 8 && t.h == 2 => {
+            let (w, h) = dimensions_4bit(pix.w, pix.h);
+            (4, w, h, t.data)
+        }
         Some(t) if t.w == 16 && t.h == 16 => (8, pix.w * 2, pix.h * 2, t.data),
         None => (32, pix.w, pix.h, &b[0..0]),
         _ => anyhow::bail!("multi-level upload"),
@@ -99,6 +113,7 @@ fn parse(b: &[u8], i: usize, a: usize) -> Result<Texture<'_>> {
         w: w as u32,
         h: h as u32,
         bits,
+        upload_size: [pix.w as u32, pix.h as u32],
         pages: pix.bw as u32,
         pixels: pix.data,
         palette,
@@ -141,4 +156,51 @@ pub fn textures(data: &[u8]) -> Result<Vec<Texture<'_>>> {
         }
     }
     Ok(images)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rectangular_4bit_uploads_cover_the_whole_image() {
+        for (x, y, w, h) in [
+            (32, 32, 128, 64),
+            (64, 16, 64, 128),
+            (16, 16, 64, 32),
+            (8, 16, 64, 16),
+            (32, 8, 32, 64),
+            (64, 32, 128, 128),
+            (128, 32, 256, 128),
+            (64, 64, 128, 256),
+        ] {
+            assert_eq!(dimensions_4bit(x, y), (w, h));
+            // Palette entry zero is transparent. Any read outside the DMA
+            // rectangle would show as an unpainted strip in the result.
+            let pixels = vec![0x11; x * y * 4];
+            let mut palette = [0; 64];
+            palette[4..8].copy_from_slice(&[12, 34, 56, 128]);
+            let t = Texture {
+                index: 0,
+                w: w as u32,
+                h: h as u32,
+                bits: 4,
+                tbp: 0,
+                cbp: 0,
+                upload_size: [x as u32, y as u32],
+                pages: (x as u32).div_ceil(64),
+                pixels: &pixels,
+                palette: &palette,
+            };
+            let rgba = t.decode();
+            assert_eq!(rgba.len(), w * h * 4);
+            assert!(
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| *p == [12, 34, 56, 255]),
+                "{w}x{h}"
+            );
+        }
+    }
 }

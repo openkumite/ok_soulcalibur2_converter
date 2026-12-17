@@ -148,13 +148,13 @@ pub(super) fn decode(t: &super::Texture<'_>) -> Vec<u8> {
         }
         return out;
     }
-    let height = t.h / if t.bits == 8 { 2 } else { 4 };
+    let [width, height] = t.upload_size;
     let pages = t.pages * height.div_ceil(32);
     let mut gs = vec![0u8; SIZE.min(pages as usize * 8192)];
     for y in 0..height {
-        for x in 0..t.w / 2 {
+        for x in 0..width {
             let p = a32(0, t.pages, x, y);
-            let offset = ((y * (t.w / 2) + x) * 4) as usize;
+            let offset = ((y * width + x) * 4) as usize;
             if let Some(dst) = gs.get_mut(p..p + 4) {
                 dst.copy_from_slice(&t.pixels[offset..offset + 4]);
             }

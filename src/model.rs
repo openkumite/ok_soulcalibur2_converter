@@ -102,6 +102,51 @@ pub enum Surface {
     Cutout,
 }
 
+// On these US architectural textures the alpha channel appears to
+// modulate highlights. Cutting diffuse at 50% removes marble columns, inlays
+// and metalwork. Stay conservative: foliage and effects use the same
+// material with real coverage, sometimes without any fully clear texels.
+fn solid_detail(stage: usize, image: usize) -> bool {
+    matches!(
+        (stage, image),
+        (0, 21..=23 | 37 | 38 | 43 | 48)
+            | (20, 0 | 13 | 14 | 22)
+            | (34, 43 | 65 | 76 | 77 | 82)
+            | (90, 1 | 95)
+            | (104, 18 | 54)
+            | (201, 65 | 66)
+            | (253, 35)
+            | (260 | 274, 38)
+            | (281, 8 | 11)
+            | (288, 32..=34)
+            | (302, 9)
+            | (328 | 342, 13 | 26)
+            | (335 | 370 | 377 | 384, 13 | 16)
+            | (349, 16 | 25 | 26)
+            | (356 | 363, 12 | 17)
+            | (363, 11)
+    )
+}
+
+/// Interpret the alpha channel for a particular US draw packet. A gloss
+/// map and a cutout can both have a peak below full opacity.
+pub fn surface(
+    group: usize,
+    slot: usize,
+    texture: Option<usize>,
+    material: u8,
+    pixels: Option<&[u8]>,
+) -> Surface {
+    match (group, slot, texture, material) {
+        (3, stage, Some(image), 3) if pixels.is_some() && solid_detail(stage, image) => {
+            Surface::Opaque
+        }
+        // Mitsurugi's red brush strokes are a decal on his trousers.
+        (4, 46 | 54, Some(25), 3) => Surface::Cutout,
+        _ => diffuse(group == 3, material, pixels),
+    }
+}
+
 pub fn diffuse(stage: bool, material: u8, pixels: Option<&[u8]>) -> Surface {
     match (stage, material, pixels) {
         (_, 9, _) | (true, 3, None) => Surface::Omit,
@@ -491,6 +536,12 @@ mod tests {
     }
     #[test]
     fn gloss_and_masks_are_distinct_from_cutouts() {
+        let gloss = Some([20, 30, 40, 84].as_slice());
+        assert_eq!(surface(3, 20, Some(13), 3, gloss), Surface::Opaque);
+        assert_eq!(surface(3, 104, Some(81), 3, gloss), Surface::Cutout);
+        assert_eq!(surface(3, 20, Some(13), 3, None), Surface::Omit);
+        assert_eq!(surface(4, 46, Some(25), 3, gloss), Surface::Cutout);
+        assert_eq!(surface(4, 46, Some(25), 7, gloss), Surface::Opaque);
         assert_eq!(diffuse(true, 1, Some(&[255; 4])), Surface::Omit);
         assert_eq!(diffuse(false, 3, Some(&[64; 4])), Surface::Opaque);
         assert_eq!(
