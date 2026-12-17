@@ -23,7 +23,7 @@ Open `out/index.html` in a browser with WebGL 2. No server or network connection
 
 The tested US disc has 24 fighter entries, 116 costume and detail variants and 294 weapon model records. Of 43 stage records, 42 contain drawable triangles, including a placeholder plane. Variants and submeshes count separately from playable stages. The archive tab retains records that have no preview.
 
-Models use bind poses. Clothing, hair, equipment offsets, highlights and transparency can differ from gameplay. The viewer displays static stage meshes and effect sheets. Stage controllers, gallery animation playback, lighting passes and effect timing remain under investigation. The pack preserves the original records for further decoding. Other regional releases have not been validated.
+Models use bind poses. Clothing, hair, equipment offsets, highlights and transparency can differ from gameplay. The viewer places static stage groups with the disc’s draw matrices and displays meshes and effect sheets. Stage controllers, gallery animation playback, lighting passes and effect timing remain under investigation. The pack preserves the original records for further decoding. Other regional releases have not been validated.
 
 ## Development
 

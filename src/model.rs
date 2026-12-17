@@ -315,6 +315,26 @@ impl Reader<'_> {
         Ok(())
     }
 }
+// A stage's setup stream has a linked list of draw records. Each rigid
+// group consumes one record, independent of its material count. Controller
+// groups do not consume one. Follow the link to skip variable-sized commands.
+fn placement(data: &[u8], cursor: &mut usize) -> Result<Mat4> {
+    let header = take(data, *cursor, 16)?;
+    ensure!(
+        word(header, 0)? == 1 && word(header, 8)? == 3,
+        "invalid stage draw record"
+    );
+    let next = word(header, 4)?;
+    ensure!(
+        next > *cursor && next <= data.len(),
+        "invalid stage draw link"
+    );
+    *cursor = next;
+    let matrix = Mat4::from_cols_array(&floats(data, word(header, 12)?)?);
+    ensure!(matrix.row(3) == Vec4::W, "expected affine stage transform");
+    Ok(matrix)
+}
+
 pub fn read(data: &[u8], images: &[Texture<'_>]) -> Result<Model> {
     ensure!(
         data.starts_with(&[8, 12]) && data.len() <= 32 * 1024 * 1024,
@@ -332,6 +352,12 @@ pub fn read(data: &[u8], images: &[Texture<'_>]) -> Result<Model> {
     };
     let n = half(data, 8)?;
     ensure!(n <= 2048, "too many groups");
+    let setup = word(data, 28)?;
+    let mut cursor = if setup != 0 && word(data, setup)? == 2 {
+        Some(setup + 8)
+    } else {
+        None
+    };
     for i in 0..n {
         let a = word(data, 40 + 4 * i)?;
         if a == 0 {
@@ -350,12 +376,22 @@ pub fn read(data: &[u8], images: &[Texture<'_>]) -> Result<Model> {
             }
             _ => anyhow::bail!("invalid model group"),
         };
+        let first = reader.model.weights.len();
         for j in 0..h[1] as usize {
             let handle = word(data, table + j * 4)?;
             let stream = word(take(data, handle, 8)?, 4)?;
             reader
                 .stream(i, stream, bones, h[0] == 1)
                 .with_context(|| format!("group {i} stream {j}"))?;
+        }
+        if h[0] == 0
+            && let Some(cursor) = cursor.as_mut()
+        {
+            let m = placement(data, cursor).with_context(|| format!("stage group {i}"))?;
+            for w in &mut reader.model.weights[first..] {
+                w.position = m * w.position;
+                w.normal = m.transform_vector3(w.normal).normalize_or_zero();
+            }
         }
     }
     let model = reader.model;
@@ -367,4 +403,33 @@ pub fn read(data: &[u8], images: &[Texture<'_>]) -> Result<Model> {
         "invalid vertex joint"
     );
     Ok(model)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stage_record_skips_extra_commands_and_rejects_bad_links() {
+        let mut bytes = [0u8; 128];
+        bytes[..16].copy_from_slice(&[1, 0, 0, 0, 36, 0, 0, 0, 3, 0, 0, 0, 64, 0, 0, 0]);
+        let translation = Vec3::new(9., -1., 2.);
+        for (n, v) in Mat4::from_translation(translation)
+            .to_cols_array()
+            .iter()
+            .enumerate()
+        {
+            bytes[64 + n * 4..68 + n * 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let mut p = 0;
+        assert_eq!(
+            placement(&bytes, &mut p)
+                .unwrap()
+                .transform_point3(Vec3::ZERO),
+            translation
+        );
+        assert_eq!(p, 36);
+        assert!(placement(&bytes[..127], &mut 0).is_err());
+        bytes[4] = 0;
+        assert!(placement(&bytes, &mut 0).is_err());
+    }
 }
