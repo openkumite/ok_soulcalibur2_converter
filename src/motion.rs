@@ -107,6 +107,8 @@ pub struct Clip<'a> {
     pub frames: usize,
     pub mask: u32,
     pub step: usize,
+    /// Metres per translation unit for the root and attachment tracks.
+    pub translation_scale: f32,
     width: usize,
     blocks: Vec<&'a [u8]>,
 }
@@ -140,6 +142,11 @@ impl<'a> Clip<'a> {
             mask,
             step,
             width,
+            translation_scale: if flags & 0x4000 != 0 {
+                1. / 16000.
+            } else {
+                1. / 1000.
+            },
             blocks: starts.windows(2).map(|p| &data[p[0]..p[1]]).collect(),
         })
     }
@@ -174,11 +181,14 @@ impl<'a> Clip<'a> {
         }
         Ok(out)
     }
+    /// Decode a body using this clip's unit mode. Angular units are unchanged.
+    pub fn pose(&self, raw: &[i16]) -> Result<Pose> {
+        let mut pose = Pose::body(raw, self.mask)?;
+        pose.root *= self.translation_scale / 0.001;
+        Ok(pose)
+    }
     pub fn poses(&self) -> Result<Vec<Pose>> {
-        self.samples()?
-            .iter()
-            .map(|s| Pose::body(s, self.mask))
-            .collect()
+        self.samples()?.iter().map(|s| self.pose(s)).collect()
     }
 }
 
@@ -222,6 +232,22 @@ impl Pose {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn translation_precision_preserves_rotations() {
+        let mut data = [0u8; 38];
+        data[0] = 1;
+        data[2] = 8;
+        data[8] = 3;
+        data[28] = 2;
+        data[36..38].copy_from_slice(&8192_i16.to_le_bytes());
+        for (flag, height) in [(0, 1000_i16), (0x40, 16000_i16)] {
+            data[5] = flag;
+            data[32..34].copy_from_slice(&height.to_le_bytes());
+            let p = Clip::read(&data).unwrap().poses().unwrap();
+            assert!((p[0].root.y - 1.).abs() < 1e-6);
+            assert!((p[0].yaw - std::f32::consts::FRAC_PI_4).abs() < 1e-6);
+        }
+    }
     #[test]
     fn integrates_signed_second_differences() {
         let mut data = [0u8; 44];
