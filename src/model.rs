@@ -352,7 +352,7 @@ impl Reader<'_> {
         Ok(())
     }
 }
-// A stage's setup stream has a linked list of draw records. Each rigid
+// A stage's setup stream has a linked list of draw records. Each drawable
 // group consumes one record, independent of its material count. Controller
 // groups do not consume one. Follow the link to skip variable-sized commands.
 fn placement(data: &[u8], cursor: &mut usize) -> Result<Mat4> {
@@ -421,10 +421,13 @@ pub fn read(data: &[u8], images: &[Texture<'_>]) -> Result<Model> {
                 .stream(i, stream, bones, h[0] == 1)
                 .with_context(|| format!("group {i} stream {j}"))?;
         }
-        if h[0] == 0
-            && let Some(cursor) = cursor.as_mut()
-        {
+        if let Some(cursor) = cursor.as_mut() {
             let m = placement(data, cursor).with_context(|| format!("stage group {i}"))?;
+            // A skinned prop also owns a setup record. Its skeleton already
+            // carries the pose, but the next rigid group needs its own matrix.
+            if h[0] == 1 {
+                continue;
+            }
             for w in &mut reader.model.weights[first..] {
                 w.world_space = true;
                 w.position = m * w.position;
@@ -446,6 +449,30 @@ pub fn read(data: &[u8], images: &[Texture<'_>]) -> Result<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn skinned_prop_consumes_a_draw_record_before_the_rigid_group() {
+        // Empty streams exercise the setup cursor without any game assets.
+        let mut bytes = [0u8; 256];
+        bytes[..2].copy_from_slice(&[8, 12]);
+        bytes[8] = 2;
+        bytes[28] = 112;
+        bytes[40] = 48;
+        bytes[44] = 96;
+        bytes[48] = 1;
+        bytes[112] = 2;
+        for offset in [120, 136] {
+            bytes[offset] = 1;
+            bytes[offset + 4] = (offset + 16) as u8;
+            bytes[offset + 8] = 3;
+            bytes[offset + 12] = 160;
+        }
+        for (i, v) in Mat4::IDENTITY.to_cols_array().iter().enumerate() {
+            bytes[160 + 4 * i..164 + 4 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        assert!(read(&bytes, &[]).is_ok());
+        bytes[136] = 0;
+        assert!(read(&bytes, &[]).is_err());
+    }
     #[test]
     fn stage_setup_and_bones_do_not_transform_each_other() {
         let mut m = Model::default();
