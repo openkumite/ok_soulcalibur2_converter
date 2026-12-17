@@ -81,6 +81,8 @@ fn skeleton(b: &[u8]) -> Result<Vec<Joint>> {
 }
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Influence {
+    /// A rigid stage vertex already placed by the setup stream.
+    pub world_space: bool,
     pub joint: u8,
     pub position: Vec4,
     pub normal: Vec3,
@@ -91,6 +93,35 @@ pub struct Vertex {
     pub uv: Vec2,
     pub color: Vec4,
 }
+/// Conservative fallback for a single diffuse pass. The archive retains
+/// the full texture for separate specular and light-map passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Omit,
+    Opaque,
+    Cutout,
+}
+
+pub fn diffuse(stage: bool, material: u8, pixels: Option<&[u8]>) -> Surface {
+    match (stage, material, pixels) {
+        (_, 9, _) | (true, 3, None) => Surface::Omit,
+        (true, 1, Some(rgba))
+            if rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[..3] == [255; 3] || px[..3] == [0; 3]) =>
+        {
+            Surface::Omit
+        }
+        (_, 7, _) => Surface::Opaque,
+        (false, 3, Some(rgba)) if !rgba.iter().skip(3).step_by(4).any(|a| *a == 255) => {
+            Surface::Opaque
+        }
+        _ => Surface::Cutout,
+    }
+}
+
 #[derive(Debug)]
 pub struct Draw {
     pub material: u8,
@@ -120,9 +151,13 @@ impl Model {
                     .get(v.weights.clone())
                     .context("influence range")?
                 {
-                    let m = matrices
-                        .get(w.joint as usize)
-                        .context("missing pose joint")?;
+                    let m = if w.world_space {
+                        &Mat4::IDENTITY
+                    } else {
+                        matrices
+                            .get(w.joint as usize)
+                            .context("missing pose joint")?
+                    };
                     point += *m * w.position;
                     normal += m.transform_vector3(w.normal);
                 }
@@ -162,6 +197,7 @@ impl Model {
                 let position = Vec4::from_array(floats(b, a)?);
                 let normal = normal(b, a + 16)?;
                 self.weights.push(Influence {
+                    world_space: false,
                     joint,
                     position,
                     normal,
@@ -221,6 +257,7 @@ impl Model {
                 Vec3::ZERO
             };
             self.weights.push(Influence {
+                world_space: false,
                 joint,
                 position: vec3(b, pos)?.extend(1.),
                 normal,
@@ -389,6 +426,7 @@ pub fn read(data: &[u8], images: &[Texture<'_>]) -> Result<Model> {
         {
             let m = placement(data, cursor).with_context(|| format!("stage group {i}"))?;
             for w in &mut reader.model.weights[first..] {
+                w.world_space = true;
                 w.position = m * w.position;
                 w.normal = m.transform_vector3(w.normal).normalize_or_zero();
             }
@@ -408,6 +446,32 @@ pub fn read(data: &[u8], images: &[Texture<'_>]) -> Result<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stage_setup_and_bones_do_not_transform_each_other() {
+        let mut m = Model::default();
+        for world_space in [true, false] {
+            let first = m.weights.len();
+            m.weights.push(Influence {
+                world_space,
+                position: Vec4::W,
+                ..Default::default()
+            });
+            m.push(0, first, Vec2::ZERO, Vec4::ONE, true);
+        }
+        let p = m.pose(&[Mat4::from_translation(Vec3::X)]).unwrap();
+        assert_eq!(p[0].0, Vec3::ZERO);
+        assert_eq!(p[1].0, Vec3::X);
+    }
+    #[test]
+    fn gloss_and_masks_are_distinct_from_cutouts() {
+        assert_eq!(diffuse(true, 1, Some(&[255; 4])), Surface::Omit);
+        assert_eq!(diffuse(false, 3, Some(&[64; 4])), Surface::Opaque);
+        assert_eq!(
+            diffuse(false, 3, Some(&[0, 0, 0, 0, 40, 30, 20, 255])),
+            Surface::Cutout
+        );
+    }
+
     #[test]
     fn stage_record_skips_extra_commands_and_rejects_bad_links() {
         let mut bytes = [0u8; 128];

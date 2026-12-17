@@ -9,7 +9,12 @@ use std::{
     fs,
     path::Path,
 };
-pub fn write(path: &Path, m: &Model, png: &HashMap<usize, Vec<u8>>) -> Result<()> {
+pub fn write(
+    path: &Path,
+    m: &Model,
+    png: &HashMap<usize, (Vec<u8>, Vec<u8>)>,
+    stage: bool,
+) -> Result<()> {
     let mut vertices = Vec::new();
     let mut groups = BTreeMap::<(Option<usize>, u8), Vec<u8>>::new();
     let pose = m.pose(&model::world(&m.joints)?)?;
@@ -35,11 +40,19 @@ pub fn write(path: &Path, m: &Model, png: &HashMap<usize, Vec<u8>>) -> Result<()
     }
     let groups: Vec<_> = groups
         .iter()
-        .map(|((tex, material), indices)| {
-            let image = tex
-                .and_then(|id| png.get(&id))
-                .map(|data| STANDARD.encode(data));
-            json!([STANDARD.encode(indices), image, material])
+        .filter_map(|((tex, material), indices)| {
+            let pix = tex.and_then(|id| png.get(&id));
+            let surface = model::diffuse(stage, *material, pix.map(|(_, data)| data.as_slice()));
+            if surface == model::Surface::Omit {
+                return None;
+            }
+            let image = pix.map(|(bytes, _)| STANDARD.encode(bytes));
+            Some(json!([
+                STANDARD.encode(indices),
+                image,
+                material,
+                surface == model::Surface::Opaque
+            ]))
         })
         .collect();
     let data = json!({"vertices":STANDARD.encode(vertices),"groups":groups});

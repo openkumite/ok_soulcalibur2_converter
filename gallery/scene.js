@@ -103,7 +103,7 @@ const viewer = (() => {
         gl.enableVertexAttribArray(i);
         gl.vertexAttribPointer(i,size,gl.FLOAT,false,48,[0,12,24,32][i]);
       });
-      data.groups.forEach(([indices,,material],i)=>{
+      data.groups.forEach(([indices,,material,opaque],i)=>{
         const tex=gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D,tex);
         if(pics[i])gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,pics[i]);
@@ -113,7 +113,7 @@ const viewer = (() => {
         const idx=gl.createBuffer(),raw=bytes(indices);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,idx);
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,raw,gl.STATIC_DRAW);
-        mesh.parts.push({idx,tex,material,n:raw.length/4});
+        mesh.parts.push({idx,tex,material:opaque?7:material,n:raw.length/4});
       });
       canvas.hidden=false;reset();statusLine('');
     }catch(error){if(script===source)statusLine(error.message);}
