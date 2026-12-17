@@ -17,7 +17,7 @@ pub fn write(
     slot: usize,
 ) -> Result<f32> {
     let mut vertices = Vec::new();
-    let mut groups = BTreeMap::<(Option<usize>, u8), Vec<u8>>::new();
+    let mut groups = BTreeMap::<(Option<usize>, u8, Option<model::AlphaUse>), Vec<u8>>::new();
     let pose = m.pose(&model::world(&m.joints)?)?;
     for ((p, n), v) in pose.iter().zip(&m.vertices) {
         for x in p
@@ -34,20 +34,27 @@ pub fn write(
         if d.material == 9 {
             continue;
         }
-        let dst = groups.entry((d.texture, d.material)).or_default();
+        let dst = groups
+            .entry((
+                d.texture,
+                d.material,
+                if group == 4 { d.alpha } else { None },
+            ))
+            .or_default();
         for idx in &m.indices[d.indices.clone()] {
             dst.extend_from_slice(&idx.to_le_bytes());
         }
     }
     let groups: Vec<_> = groups
         .iter()
-        .filter_map(|((tex, material), indices)| {
+        .filter_map(|((tex, material, alpha), indices)| {
             let pix = tex.and_then(|id| png.get(&id));
-            let surface = model::surface(
+            let surface = model::packet_surface(
                 group,
                 slot,
                 *tex,
                 *material,
+                *alpha,
                 pix.map(|(_, data)| data.as_slice()),
             );
             if surface == model::Surface::Omit {
