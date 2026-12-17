@@ -23,7 +23,7 @@ Open `out/index.html` in a browser with WebGL 2. No server or network connection
 
 The tested US disc has 24 fighter entries, 116 costume and detail variants and 294 weapon model records. Of 43 stage records, 42 contain drawable triangles, including a placeholder plane. Variants and submeshes count separately from playable stages. The archive tab retains records that have no preview.
 
-Models use bind poses. Clothing, hair, equipment offsets, highlights and transparency can differ from gameplay. The viewer displays static stage meshes and effect sheets. Stage controllers, animation playback, lighting passes and effect timing remain under investigation. The pack preserves the original records for further decoding. Other regional releases have not been validated.
+Models use bind poses. Clothing, hair, equipment offsets, highlights and transparency can differ from gameplay. The viewer displays static stage meshes and effect sheets. Stage controllers, gallery animation playback, lighting passes and effect timing remain under investigation. The pack preserves the original records for further decoding. Other regional releases have not been validated.
 
 ## Development
 
@@ -38,3 +38,7 @@ cargo run --release --locked --example audit -- "disc.iso"
 The optional audit prints the OLK key, texture count, joint count, vertices, triangles, controller count, draws, unmatched materials and spatial bounds for each model. Unit tests use synthetic records. CI never needs a game disc.
 
 The GS address tables are adapted from the MIT-licensed [Tekken 4 converter](https://github.com/openkumite/ok_tekken4_converter). Game names and original assets belong to their respective owners.
+
+## Motion banks
+
+The portable motion reader expands block-local prefix codes, integrates signed second differences and converts axis-angle tracks to joint rotations. Use `cargo run --release --locked --example motion -- ./out/pack` for an audit. The US disc contains 9,689 clips in 22 individual motion banks, yielding 468,244 stored poses before interpolation. This checks that the records decode. Move bindings, shared styles, event timing and physics still need independent validation.

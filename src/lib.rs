@@ -146,3 +146,4 @@ pub const fn portrait_slot(index: usize) -> Option<usize> {
     }
 }
 pub mod audio;
+pub mod motion;
