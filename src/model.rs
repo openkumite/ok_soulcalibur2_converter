@@ -167,8 +167,79 @@ pub fn diffuse(stage: bool, material: u8, pixels: Option<&[u8]>) -> Surface {
     }
 }
 
+/// The PS2 stores the blend equation with the texture binding. The same
+/// texels can be drawn in the solid pass and again on a fringe or decal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AlphaUse {
+    Gloss,
+    Coverage,
+}
+impl AlphaUse {
+    fn read(packet: &[u8]) -> Option<Self> {
+        // The A+D write to ALPHA_1 follows TEX0 and CLAMP. Require the
+        // expected register before interpreting the low eight bits.
+        if packet.get(72..80)? != 0x42u64.to_le_bytes() {
+            return None;
+        }
+        match packet[64] {
+            0x0a => Some(Self::Gloss),
+            0x44 => Some(Self::Coverage),
+            _ => None,
+        }
+    }
+}
+
+/// Apply the packet's alpha role to costume draws. Scenery, weapon effects
+/// and unknown equations retain their previous handling.
+pub fn packet_surface(
+    group: usize,
+    slot: usize,
+    texture: Option<usize>,
+    material: u8,
+    alpha: Option<AlphaUse>,
+    pixels: Option<&[u8]>,
+) -> Surface {
+    if group == 4
+        && crate::owner(slot).is_some_and(|(_, n)| n < 16)
+        && matches!(material, 3 | 7)
+        && texture.is_some()
+        && pixels.is_some()
+    {
+        match alpha {
+            Some(AlphaUse::Gloss) => return Surface::Opaque,
+            Some(AlphaUse::Coverage) => return Surface::Cutout,
+            None => {}
+        }
+    }
+    surface(group, slot, texture, material, pixels)
+}
+
+/// RGB coefficients in the extended material command, before stage lighting.
+#[derive(Debug, Clone, Copy)]
+pub struct Lighting {
+    pub ambient: Vec3,
+    pub diffuse: Vec3,
+    pub specular: Vec3,
+    pub focus: f32,
+}
+impl Lighting {
+    fn read(command: &[u8]) -> Result<Option<Self>> {
+        if command.len() < 80 || command[2] != 7 {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            ambient: vec3(command, 16)?,
+            diffuse: vec3(command, 32)?,
+            specular: vec3(command, 48)?,
+            focus: floats::<1>(command, 72)?[0],
+        }))
+    }
+}
+
 #[derive(Debug)]
 pub struct Draw {
+    pub alpha: Option<AlphaUse>,
+    pub lighting: Option<Lighting>,
     pub material: u8,
     pub group: usize,
     pub texture: Option<usize>,
@@ -345,6 +416,8 @@ impl Reader<'_> {
         let b = self.b;
         let mut texture = None;
         let mut material = 0;
+        let mut alpha = None;
+        let mut lighting = None;
         loop {
             self.budget = self.budget.checked_sub(1).context("excessive commands")?;
             let head = take(b, r, 2)?;
@@ -355,6 +428,7 @@ impl Reader<'_> {
                 3 => {
                     let ptr = word(b, r + 4)?;
                     take(b, ptr, 40)?;
+                    alpha = AlphaUse::read(&b[ptr..]);
                     let tbp = word(b, ptr + 32)? & 0x3fff;
                     let cbp = (word(b, ptr + 36)? >> 5) & 0x3fff;
                     texture = self
@@ -377,13 +451,18 @@ impl Reader<'_> {
                         a += 16;
                     }
                 }
-                7 => material = take(b, r, 3)?[2],
+                7 => {
+                    material = take(b, r, 3)?[2];
+                    lighting = Lighting::read(take(b, r, n)?)?;
+                }
                 1 | 4 | 6 | 8 => {}
                 _ => anyhow::bail!("unsupported draw command {}", head[0]),
             }
             let end = self.model.indices.len();
             if end > start {
                 self.model.draws.push(Draw {
+                    alpha,
+                    lighting,
                     group,
                     texture,
                     material,
@@ -494,6 +573,61 @@ pub fn read(data: &[u8], images: &[Texture<'_>]) -> Result<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn costume_alpha_belongs_to_the_binding_not_the_pixels() {
+        let mut packet = [0u8; 80];
+        let pixels = Some([40, 50, 80, 1, 70, 90, 130, 255].as_slice());
+        packet[64] = 10;
+        assert_eq!(AlphaUse::read(&packet), None);
+        packet[72] = 0x42;
+        let solid = AlphaUse::read(&packet);
+        assert_eq!(
+            packet_surface(4, 515, Some(1), 3, solid, pixels),
+            Surface::Opaque
+        );
+        assert_eq!(
+            packet_surface(4, 515, Some(1), 9, solid, pixels),
+            Surface::Omit
+        );
+        assert_eq!(
+            packet_surface(3, 104, Some(81), 3, solid, pixels),
+            Surface::Cutout
+        );
+        assert_eq!(
+            packet_surface(4, 62, Some(1), 3, solid, pixels),
+            Surface::Cutout
+        );
+        packet[64] = 0x44;
+        let fringe = AlphaUse::read(&packet);
+        assert_eq!(
+            packet_surface(4, 46, Some(24), 7, fringe, pixels),
+            Surface::Cutout
+        );
+        assert_eq!(
+            packet_surface(4, 54, Some(25), 3, fringe, pixels),
+            Surface::Cutout
+        );
+        assert_eq!(AlphaUse::read(&packet[..79]), None);
+        packet[64] = 1;
+        assert_eq!(AlphaUse::read(&packet), None);
+    }
+    #[test]
+    fn extended_material_keeps_light_coefficients_separate() {
+        let mut b = [0u8; 80];
+        b[2] = 7;
+        for (i, x) in [(16, 0.10f32), (32, 0.90), (48, 0.25), (72, 5.09)] {
+            b[i..i + 4].copy_from_slice(&x.to_le_bytes());
+        }
+        let m = Lighting::read(&b).unwrap().unwrap();
+        assert_eq!(
+            [m.ambient.x, m.diffuse.x, m.specular.x, m.focus],
+            [0.10, 0.90, 0.25, 5.09]
+        );
+        assert!(Lighting::read(&b[..48]).unwrap().is_none());
+        b[72..76].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(Lighting::read(&b).is_err());
+    }
+
     #[test]
     fn skinned_prop_consumes_a_draw_record_before_the_rigid_group() {
         // Empty streams exercise the setup cursor without any game assets.
