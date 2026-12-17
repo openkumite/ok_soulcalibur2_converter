@@ -109,6 +109,11 @@ pub struct Clip<'a> {
     pub step: usize,
     /// Metres per translation unit for the root and attachment tracks.
     pub translation_scale: f32,
+    /// Parent IDs for the three paired attachment channels at mask bits
+    /// 25–30. IDs use motion space (0/1 are the root, body joints start
+    /// at 2), and may also refer to an earlier attachment. Preserve raw
+    /// sentinels because inactive tracks need not contain a joint ID.
+    pub attachment_parents: [u8; 3],
     width: usize,
     blocks: Vec<&'a [u8]>,
 }
@@ -142,6 +147,7 @@ impl<'a> Clip<'a> {
             mask,
             step,
             width,
+            attachment_parents: take(data, 18, 3)?.try_into()?,
             translation_scale: if flags & 0x4000 != 0 {
                 1. / 16000.
             } else {
@@ -232,6 +238,20 @@ impl Pose {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn attachment_ids_are_separate_from_compressed_pose_data() {
+        let mut data = [0u8; 38];
+        data[0] = 1;
+        data[2] = 8;
+        data[8] = 3;
+        data[18..21].copy_from_slice(&[9, 14, 0xfd]);
+        data[28] = 2;
+        let clip = Clip::read(&data).unwrap();
+        assert_eq!(clip.attachment_parents, [9, 14, 0xfd]);
+        assert_eq!(clip.poses().unwrap()[0].root, Vec3::ZERO);
+        assert!(Clip::read(&data[..20]).is_err());
+    }
+
     #[test]
     fn translation_precision_preserves_rotations() {
         let mut data = [0u8; 38];
