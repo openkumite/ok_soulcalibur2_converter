@@ -446,11 +446,8 @@ impl Reader<'_> {
                     alpha = AlphaUse::read(&b[ptr..]);
                     let tbp = word(b, ptr + 32)? & 0x3fff;
                     let cbp = (word(b, ptr + 36)? >> 5) & 0x3fff;
-                    texture = self
-                        .images
-                        .iter()
-                        .find(|t| t.tbp == tbp && (t.cbp == cbp || t.bits == 32))
-                        .map(|t| t.index);
+                    let binding = [b[ptr + 9] as usize, half(b, ptr + 10)?];
+                    texture = crate::texture::resolve(self.images, tbp, cbp, binding);
                 }
                 2 => self.packet(word(b, r + 4)?, bones, skin)?,
                 5 => {

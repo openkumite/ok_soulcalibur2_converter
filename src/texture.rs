@@ -8,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 
 pub struct Texture<'a> {
     pub index: usize,
+    binding: [usize; 2],
     pub w: u32,
     pub h: u32,
     pub bits: u8,
@@ -84,7 +85,7 @@ fn dimensions_4bit(w: usize, h: usize) -> (usize, usize) {
         (w * 2, h * 4)
     }
 }
-fn parse(b: &[u8], i: usize, a: usize) -> Result<Texture<'_>> {
+fn parse(b: &[u8], i: usize, a: usize, binding: [usize; 2]) -> Result<Texture<'_>> {
     let pix = upload(b, a)?;
     ensure!(pix.fmt == 0, "non-colour upload");
     let mut next = pix.next;
@@ -108,6 +109,7 @@ fn parse(b: &[u8], i: usize, a: usize) -> Result<Texture<'_>> {
     ensure!(w <= 1024 && h <= 1024 && pix.bw > 0, "oversized texture");
     Ok(Texture {
         index: i,
+        binding,
         tbp: pix.addr,
         cbp,
         w: w as u32,
@@ -148,7 +150,7 @@ pub fn textures(data: &[u8]) -> Result<Vec<Texture<'_>>> {
         for j in 0..count {
             let ptr = word(b, start + 16 * j + 4)?;
             if ptr < b.len()
-                && let Ok(t) = parse(b, ordinal, ptr)
+                && let Ok(t) = parse(b, ordinal, ptr, [group, j])
             {
                 images.push(t)
             }
@@ -158,9 +160,52 @@ pub fn textures(data: &[u8]) -> Result<Vec<Texture<'_>>> {
     Ok(images)
 }
 
+/// A later upload page can reuse both GS addresses. Among matching
+/// texture and palette pairs, prefer the page and local image number
+/// encoded in the draw packet. Keep the first match for external bindings.
+pub(crate) fn resolve(
+    images: &[Texture<'_>],
+    tbp: usize,
+    cbp: usize,
+    binding: [usize; 2],
+) -> Option<usize> {
+    let mut first = None;
+    for t in images {
+        if t.tbp == tbp && (t.cbp == cbp || t.bits == 32) {
+            if t.binding == binding {
+                return Some(t.index);
+            }
+            first.get_or_insert(t.index);
+        }
+    }
+    first
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_gs_addresses_do_not_alias_costume_and_eyelashes() {
+        let entry = |index, page| Texture {
+            index,
+            binding: [page, 0],
+            tbp: 0x2c40,
+            cbp: 0x2c48,
+            bits: 8,
+            w: 64,
+            h: 32,
+            upload_size: [32, 16],
+            pages: 1,
+            pixels: &[],
+            palette: &[],
+        };
+        let images = [entry(0, 0), entry(32, 1)];
+        assert_eq!(resolve(&images, 0x2c40, 0x2c48, [1, 0]), Some(32));
+        assert_eq!(resolve(&images, 0x2c40, 0x2c48, [0, 0]), Some(0));
+        assert_eq!(resolve(&images, 0x2c40, 0x2c48, [4, 3]), Some(0));
+        assert_eq!(resolve(&images, 0x2c40, 0x2cac, [1, 0]), None);
+    }
 
     #[test]
     fn rectangular_4bit_uploads_cover_the_whole_image() {
@@ -182,6 +227,7 @@ mod tests {
             palette[4..8].copy_from_slice(&[12, 34, 56, 128]);
             let t = Texture {
                 index: 0,
+                binding: [0, 0],
                 w: w as u32,
                 h: h as u32,
                 bits: 4,
