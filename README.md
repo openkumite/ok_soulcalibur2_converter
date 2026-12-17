@@ -16,7 +16,7 @@ Open `out/index.html` in a browser with WebGL 2. No server or network connection
 
 - `pack/sc2.json` records the disc serial, fighter order, resource slots and stream counts. The converter writes this file last. The engine and the CLI use the same `pack::Pack::extract` function.
 - `pack/olk` preserves 1,107 nonempty records with their original group and slot numbers. This includes command, animation and stage tables. The disc executable, padding files and file system are excluded.
-- `pack/bgm` and `pack/movie` hold the 76 ADX streams and three Sofdec movies.
+- `pack/bgm` and `pack/movie` hold the 76 ADX streams and three Sofdec movies. The portable audio reader decodes both the version 3 music and the stereo version 4 ADX streams demultiplexed from these movies.
 - The optional gallery includes PNGs, WebGL models and WAV files. Identical sounds at the same rate share a file. Repeated references remain searchable under the record that uses them.
 
 ## Coverage and limits
