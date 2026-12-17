@@ -33,7 +33,7 @@ function show(i){
   $('#subtitle').textContent=meta;
   if(path.endsWith('.js')){
     $('#tools').hidden=false;
-    $('#tip').textContent=kind==='Stages'?'Drag to orbit the stage. Scroll to zoom. Static geometry only.':'Drag to rotate. Scroll to zoom. The model is shown in its bind pose.';
+    $('#tip').textContent=kind==='Fighters'?'Drag to rotate. Bind pose measures the full model, including hair, footwear and armor.':kind==='Stages'?'Drag to orbit the stage. Scroll to zoom. Static geometry only.':'Drag to rotate. Scroll to zoom. The model is shown in its bind pose.';
     viewer.open(path,kind);
   }else{
     const raw=$('#raw');

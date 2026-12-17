@@ -2,6 +2,7 @@
 pub mod archive;
 pub mod model;
 pub mod pack;
+pub mod profile;
 pub mod texture;
 use anyhow::{Context, Result, ensure};
 use ok_converter_common::disc::Iso;
