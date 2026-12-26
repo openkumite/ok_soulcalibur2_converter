@@ -173,16 +173,27 @@ pub fn textures(data: &[u8]) -> Result<Vec<Texture<'_>>> {
             count <= 1024 && ordinal + count <= 4096,
             "too many textures"
         );
-        take(b, start, count * 16)?;
-        for j in 0..count {
-            let ptr = word(b, start + 16 * j + 4)?;
+        // A page in two parts has the end of the first (a RET tag) among its images, which the count leaves out.
+        let split = word(b, r + 4)? != 0;
+        let listed = count + usize::from(split);
+        take(b, start, listed * 16)?;
+        let mut local = 0;
+        for j in 0..listed {
+            let entry = start + 16 * j;
+            if split && word(b, entry)? >> 28 == 6 {
+                continue;
+            }
+            // The numbers others know the images by count that end and not the last image, which has one behind all others.
+            let index = if j < count { ordinal + j } else { 4096 + group };
+            let ptr = word(b, entry + 4)?;
             if ptr < b.len()
-                && let Ok(t) = parse(b, ordinal, ptr, [group, j])
+                && let Ok(t) = parse(b, index, ptr, [group, local])
             {
                 images.push(t)
             }
-            ordinal += 1;
+            local += 1;
         }
+        ordinal += count;
     }
     Ok(images)
 }
