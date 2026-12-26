@@ -55,6 +55,8 @@ struct Upload<'a> {
     data: &'a [u8],
     next: usize,
 }
+/// The format of the smallest pictures, uploaded as they are: two texels a byte.
+const PSMT4: usize = 0x14;
 fn upload(bytes: &[u8], at: usize) -> Result<Upload<'_>> {
     ensure!(
         word(bytes, at)? == 0x10000006
@@ -86,13 +88,15 @@ fn upload(bytes: &[u8], at: usize) -> Result<Upload<'_>> {
         pos += 32;
     }
     let data = take(bytes, offset, len)?;
-    ensure!(len >= w * h * 4, "short transfer");
+    let fmt = (dst >> 24) & 63;
+    let bits = if fmt == PSMT4 { 4 } else { 32 };
+    ensure!(len * 8 >= w * h * bits, "short transfer");
     Ok(Upload {
         addr: dst & 0x3fff,
         w,
         h,
         bw: (dst >> 16) & 63,
-        fmt: (dst >> 24) & 63,
+        fmt,
         data,
         next: pos,
     })
@@ -109,7 +113,7 @@ fn dimensions_4bit(w: usize, h: usize) -> (usize, usize) {
 }
 fn parse(b: &[u8], i: usize, a: usize, binding: [usize; 2]) -> Result<Texture<'_>> {
     let pix = upload(b, a)?;
-    ensure!(pix.fmt == 0, "non-colour upload");
+    ensure!(matches!(pix.fmt, 0 | PSMT4), "non-colour upload");
     let mut next = pix.next;
     let mut pal = None;
     while word(b, next)? == 0x10000006 {
@@ -120,6 +124,7 @@ fn parse(b: &[u8], i: usize, a: usize, binding: [usize; 2]) -> Result<Texture<'_
     }
     let cbp = pal.as_ref().map_or(0, |p| p.addr);
     let (bits, w, h, palette) = match pal {
+        Some(t) if t.w == 8 && t.h == 2 && pix.fmt == PSMT4 => (4, pix.w, pix.h, t.data),
         Some(t) if t.w == 8 && t.h == 2 => {
             let (w, h) = dimensions_4bit(pix.w, pix.h);
             (4, w, h, t.data)
@@ -227,6 +232,31 @@ mod tests {
         assert_eq!(resolve(&images, 0x2c40, 0x2c48, [0, 0]), Some(0));
         assert_eq!(resolve(&images, 0x2c40, 0x2c48, [4, 3]), Some(0));
         assert_eq!(resolve(&images, 0x2c40, 0x2cac, [1, 0]), None);
+    }
+
+    #[test]
+    fn a_small_picture_is_read_as_it_is() {
+        let mut palette = [0; 64];
+        palette[4..8].copy_from_slice(&[12, 34, 56, 128]);
+        let mut pixels = [0; 32];
+        // The third texel of the second row.
+        pixels[5] = 0x01;
+        let t = Texture {
+            index: 0,
+            binding: [0, 0],
+            w: 8,
+            h: 8,
+            bits: 4,
+            tbp: 0,
+            cbp: 0,
+            upload_size: [8, 8],
+            pages: 1,
+            pixels: &pixels,
+            palette: &palette,
+        };
+        let rgba = t.decode();
+        assert_eq!(rgba[40..44], [12, 34, 56, 255]);
+        assert_eq!(rgba.iter().filter(|&&v| v > 0).count(), 4);
     }
 
     #[test]

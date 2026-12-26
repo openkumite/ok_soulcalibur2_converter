@@ -149,9 +149,10 @@ pub(super) fn decode(t: &super::Texture<'_>) -> Vec<u8> {
         return out;
     }
     let [width, height] = t.upload_size;
+    let raw = t.bits == 4 && t.upload_size == [t.w, t.h];
     let pages = t.pages * height.div_ceil(32);
     let mut gs = vec![0u8; SIZE.min(pages as usize * 8192)];
-    for y in 0..height {
+    for y in 0..if raw { 0 } else { height } {
         for x in 0..width {
             let p = a32(0, t.pages, x, y);
             let offset = ((y * width + x) * 4) as usize;
@@ -162,7 +163,10 @@ pub(super) fn decode(t: &super::Texture<'_>) -> Vec<u8> {
     }
     for y in 0..t.h {
         for x in 0..t.w {
-            let slot = if t.bits == 4 {
+            let slot = if raw {
+                let n = (y * width + x) as usize;
+                (t.pixels[n / 2] >> ((n & 1) * 4)) & 15
+            } else if t.bits == 4 {
                 let n = a4(0, t.pages * 2, x, y);
                 (gs.get(n / 2).copied().unwrap_or(0) >> ((n & 1) * 4)) & 15
             } else {
