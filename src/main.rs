@@ -65,7 +65,7 @@ fn main() -> Result<()> {
                         .music(label, bytes, name)
                         .with_context(|| format!("music {i}"))?,
                     Record::Movie(i) => g.video(i, name, movies)?,
-                    Record::Manifest => {}
+                    Record::Tables | Record::Manifest => {}
                 }
             }
             Ok(())

@@ -24,6 +24,28 @@ impl Texture<'_> {
         gs::decode(self)
     }
 }
+impl<'a> Texture<'a> {
+    /// A sheet of indices whose sixteen colours are another picture's pixels.
+    pub(crate) fn four_bit(sheet: &Self, colours: &Self, size: [u32; 2]) -> Result<Self> {
+        ensure!(
+            sheet.bits == 32 && sheet.upload_size.map(|n| n * 2) == [size[0], size[1] / 2],
+            "unexpected sheet"
+        );
+        Ok(Self {
+            index: sheet.index,
+            binding: sheet.binding,
+            w: size[0],
+            h: size[1],
+            bits: 4,
+            tbp: sheet.tbp,
+            cbp: colours.tbp,
+            upload_size: sheet.upload_size,
+            pages: sheet.pages,
+            pixels: sheet.pixels,
+            palette: take(colours.pixels, 0, 64)?,
+        })
+    }
+}
 struct Upload<'a> {
     addr: usize,
     w: usize,

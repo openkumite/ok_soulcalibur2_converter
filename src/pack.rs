@@ -8,14 +8,19 @@ pub struct Pack {
     root: Region,
     bgm: Region,
     movie: Region,
+    program: Region,
     pub entries: Vec<archive::Entry>,
     pub tracks: Vec<archive::Stream>,
     pub movies_index: Vec<archive::Stream>,
 }
+/// The addresses of the game's own data: letters, texts, names and tables that no record has.
+/// The executable's code is not in it.
+pub const TABLES: std::ops::Range<usize> = 0x300000..0x4b0000;
 pub enum Record<'a> {
     Resource(&'a archive::Entry),
     Music(usize, &'a str),
     Movie(usize),
+    Tables,
     Manifest,
 }
 impl Pack {
@@ -38,6 +43,7 @@ impl Pack {
             root,
             bgm,
             movie,
+            program: Region::find(iso, "SLUS_206.43")?,
             entries,
             tracks,
             movies_index,
@@ -54,6 +60,7 @@ impl Pack {
             root,
             bgm,
             movie,
+            program,
             entries,
             tracks,
             movies_index,
@@ -80,6 +87,12 @@ impl Pack {
             let name = format!("movie/{i}.sfd");
             write(Record::Movie(i), &name, &movie.read(iso, t.bytes.clone())?)?;
         }
+        let tables = [TABLES.start - 0xff000, TABLES.end - 0xff000];
+        write(
+            Record::Tables,
+            "tables.bin",
+            &program.read(iso, tables[0]..tables[1])?,
+        )?;
         let roster: Vec<_> = fighters
             .iter()
             .enumerate()

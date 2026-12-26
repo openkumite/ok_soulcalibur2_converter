@@ -1,5 +1,6 @@
 //! Portable disc and resource readers. The caller supplies all game data.
 pub mod archive;
+pub mod font;
 pub mod model;
 pub mod pack;
 pub mod profile;
