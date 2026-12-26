@@ -25,8 +25,8 @@ impl Texture<'_> {
     }
 }
 impl<'a> Texture<'a> {
-    /// A sheet of indices whose sixteen colours are another picture's pixels.
-    pub(crate) fn four_bit(sheet: &Self, colours: &Self, size: [u32; 2]) -> Result<Self> {
+    /// A sheet of indices with its sixteen colours.
+    pub(crate) fn four_bit(sheet: &Self, colours: &'a [u8], size: [u32; 2]) -> Result<Self> {
         ensure!(
             sheet.bits == 32 && sheet.upload_size.map(|n| n * 2) == [size[0], size[1] / 2],
             "unexpected sheet"
@@ -38,11 +38,11 @@ impl<'a> Texture<'a> {
             h: size[1],
             bits: 4,
             tbp: sheet.tbp,
-            cbp: colours.tbp,
+            cbp: sheet.cbp,
             upload_size: sheet.upload_size,
             pages: sheet.pages,
             pixels: sheet.pixels,
-            palette: take(colours.pixels, 0, 64)?,
+            palette: colours,
         })
     }
 }

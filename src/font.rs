@@ -5,6 +5,8 @@ use crate::texture::{self, Texture};
 use anyhow::{Context, Result, ensure};
 
 const SHEET: usize = 0x39c340 - TABLES.start;
+/// Sixteen colours each, the sheet's first.
+const COLOURINGS: usize = 0x39cc80 - TABLES.start;
 const BUTTONS: usize = 0x3cd0b0 - TABLES.start;
 pub const SHEET_SIZE: [u32; 2] = [512, 768];
 
@@ -108,8 +110,9 @@ fn face(tables: &[u8], l: &Layout) -> Result<Face> {
 /// The sheet in one of the sixteen colourings, 0 to 15: 0 is white, 14 gold.
 pub fn sheet(tables: &[u8], colouring: usize) -> Result<Vec<u8>> {
     let bank = bank(tables, SHEET)?;
-    let (letters, colours) = bank.split_first().context("no letter sheet")?;
-    let colours = colours.get(colouring).context("no such colouring")?;
+    let letters = bank.first().context("no letter sheet")?;
+    ensure!(colouring < 16, "no such colouring");
+    let colours = crate::take(tables, COLOURINGS + 64 * colouring, 64)?;
     Ok(Texture::four_bit(letters, colours, SHEET_SIZE)?.decode())
 }
 fn bank(tables: &[u8], at: usize) -> Result<Vec<Texture<'_>>> {
