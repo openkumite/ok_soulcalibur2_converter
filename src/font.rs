@@ -5,6 +5,8 @@ use crate::texture::{self, Texture};
 use anyhow::{Context, Result, ensure};
 
 const SHEET: usize = 0x39c340 - TABLES.start;
+/// Sixteen colours each, the sheet's first.
+const COLOURINGS: usize = 0x39cc80 - TABLES.start;
 const BUTTONS: usize = 0x3cd0b0 - TABLES.start;
 pub const SHEET_SIZE: [u32; 2] = [512, 768];
 
@@ -105,14 +107,21 @@ fn face(tables: &[u8], l: &Layout) -> Result<Face> {
     })
 }
 
+/// The sheet in one of the sixteen colourings, 0 to 15: 0 is white, 14 gold.
+pub fn sheet(tables: &[u8], colouring: usize) -> Result<Vec<u8>> {
+    let bank = bank(tables, SHEET)?;
+    let letters = bank.first().context("no letter sheet")?;
+    ensure!(colouring < 16, "no such colouring");
+    let colours = crate::take(tables, COLOURINGS + 64 * colouring, 64)?;
+    Ok(Texture::four_bit(letters, colours, SHEET_SIZE)?.decode())
+}
+fn bank(tables: &[u8], at: usize) -> Result<Vec<Texture<'_>>> {
+    texture::textures(tables.get(at..).context("truncated tables")?)
+}
+
 pub fn read(tables: &[u8]) -> Result<Fonts> {
-    let bank = |at: usize| texture::textures(tables.get(at..).context("truncated tables")?);
-    let sheet = bank(SHEET)?;
-    let [letters, first, ..] = sheet.as_slice() else {
-        anyhow::bail!("no letter sheet")
-    };
-    let sheet = Texture::four_bit(letters, first, SHEET_SIZE)?.decode();
-    let buttons = bank(BUTTONS)?;
+    let sheet = sheet(tables, 0)?;
+    let buttons = bank(tables, BUTTONS)?;
     let buttons = buttons.first().context("no button pictures")?;
     let [small, middle, title] = &FACES;
     Ok(Fonts {
