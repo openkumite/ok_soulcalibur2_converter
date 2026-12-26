@@ -105,14 +105,20 @@ fn face(tables: &[u8], l: &Layout) -> Result<Face> {
     })
 }
 
+/// The sheet in one of the sixteen colourings, 0 to 15: 0 is white, 14 gold.
+pub fn sheet(tables: &[u8], colouring: usize) -> Result<Vec<u8>> {
+    let bank = bank(tables, SHEET)?;
+    let (letters, colours) = bank.split_first().context("no letter sheet")?;
+    let colours = colours.get(colouring).context("no such colouring")?;
+    Ok(Texture::four_bit(letters, colours, SHEET_SIZE)?.decode())
+}
+fn bank(tables: &[u8], at: usize) -> Result<Vec<Texture<'_>>> {
+    texture::textures(tables.get(at..).context("truncated tables")?)
+}
+
 pub fn read(tables: &[u8]) -> Result<Fonts> {
-    let bank = |at: usize| texture::textures(tables.get(at..).context("truncated tables")?);
-    let sheet = bank(SHEET)?;
-    let [letters, first, ..] = sheet.as_slice() else {
-        anyhow::bail!("no letter sheet")
-    };
-    let sheet = Texture::four_bit(letters, first, SHEET_SIZE)?.decode();
-    let buttons = bank(BUTTONS)?;
+    let sheet = sheet(tables, 0)?;
+    let buttons = bank(tables, BUTTONS)?;
     let buttons = buttons.first().context("no button pictures")?;
     let [small, middle, title] = &FACES;
     Ok(Fonts {
