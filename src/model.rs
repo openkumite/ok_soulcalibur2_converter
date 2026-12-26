@@ -204,6 +204,63 @@ impl AlphaUse {
     }
 }
 
+/// How a draw meets what is behind it: the whole blend equation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Blend {
+    /// Its color alone; the alpha is kept for a later shine.
+    Solid,
+    /// Its color over the other, by its alpha.
+    Cover,
+    /// Its color by its alpha added.
+    Add,
+    /// Its color by its alpha taken away.
+    Take,
+    /// The other's color by its alpha, whatever its own.
+    Dim,
+    /// A shine by the alpha that the solid draw left.
+    Shine,
+}
+impl Blend {
+    /// The address of ALPHA_1 is searched for: MIPTBP1 can come before it.
+    fn read(packet: &[u8]) -> Option<Self> {
+        let pair = packet
+            .get(32..96)?
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .find(|p| p[8..] == 0x42u64.to_le_bytes())?;
+        Some(match pair[0] {
+            0x0a => Self::Solid,
+            0x44 => Self::Cover,
+            0x48 => Self::Add,
+            0x42 => Self::Take,
+            0x89 => Self::Dim,
+            0x54 | 0x58 => Self::Shine,
+            _ => return None,
+        })
+    }
+}
+/// What a draw's texture does by itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Motion {
+    /// Columns and rows of pictures, and how many of them a second.
+    Sheet([u8; 2], f32),
+    /// It moves so far a second, in its own width and height.
+    Flow(Vec2),
+}
+impl Motion {
+    fn read(command: &[u8]) -> Result<Option<Self>> {
+        Ok(match (command.len(), command.get(2)) {
+            (20, Some(1)) => Some(Self::Sheet(
+                [command[3], command[4]],
+                floats::<1>(command, 16)?[0],
+            )),
+            (24, _) => Some(Self::Flow(Vec2::from(floats::<2>(command, 16)?))),
+            _ => None,
+        })
+    }
+}
+
 /// Apply the packet's alpha role to costume draws. Scenery, weapon effects
 /// and unknown equations retain their previous handling.
 pub fn packet_surface(
@@ -254,6 +311,10 @@ impl Lighting {
 #[derive(Debug)]
 pub struct Draw {
     pub alpha: Option<AlphaUse>,
+    pub blend: Option<Blend>,
+    pub motion: Option<Motion>,
+    /// The material's flags.
+    pub flags: u8,
     pub lighting: Option<Lighting>,
     pub material: u8,
     pub group: usize,
@@ -432,6 +493,7 @@ impl Reader<'_> {
         let mut texture = None;
         let mut material = 0;
         let mut alpha = None;
+        let (mut blend, mut motion, mut flags) = (None, None, 0);
         let mut lighting = None;
         loop {
             self.budget = self.budget.checked_sub(1).context("excessive commands")?;
@@ -443,10 +505,12 @@ impl Reader<'_> {
                 3 => {
                     let ptr = word(b, r + 4)?;
                     take(b, ptr, 40)?;
+                    blend = Blend::read(&b[ptr..]);
                     alpha = AlphaUse::read(&b[ptr..]);
                     let tbp = word(b, ptr + 32)? & 0x3fff;
                     let cbp = (word(b, ptr + 36)? >> 5) & 0x3fff;
-                    let binding = [b[ptr + 9] as usize, half(b, ptr + 10)?];
+                    // (0x1000: bound by its number in the page alone)
+                    let binding = [b[ptr + 9] as usize, half(b, ptr + 10)? & 0xfff];
                     texture = crate::texture::resolve(self.images, tbp, cbp, binding);
                 }
                 2 => self.packet(word(b, r + 4)?, bones, skin)?,
@@ -465,15 +529,21 @@ impl Reader<'_> {
                 }
                 7 => {
                     material = take(b, r, 3)?[2];
+                    flags = take(b, r, 4)?[3];
+                    motion = None;
                     lighting = Lighting::read(take(b, r, n)?)?;
                 }
-                1 | 4 | 6 | 8 => {}
+                8 => motion = Motion::read(take(b, r, n)?)?,
+                1 | 4 | 6 => {}
                 _ => anyhow::bail!("unsupported draw command {}", head[0]),
             }
             let end = self.model.indices.len();
             if end > start {
                 self.model.draws.push(Draw {
                     alpha,
+                    blend,
+                    motion,
+                    flags,
                     lighting,
                     group,
                     texture,
@@ -585,6 +655,46 @@ pub fn read(data: &[u8], images: &[Texture<'_>]) -> Result<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_binding_says_how_it_blends_with_or_without_mip_levels() {
+        let register = |b: &mut [u8], at: usize, value: u8, address: u8| {
+            b[at] = value;
+            b[at + 8] = address;
+        };
+        let mut plain = [0u8; 96];
+        for (at, value, address) in [(32, 9, 0x06), (48, 5, 0x08), (64, 0x48, 0x42)] {
+            register(&mut plain, at, value, address);
+        }
+        assert_eq!(Blend::read(&plain), Some(Blend::Add));
+        assert_eq!(AlphaUse::read(&plain), None);
+        let mut levels = [0u8; 96];
+        for (at, value, address) in [
+            (32, 9, 0x06),
+            (48, 7, 0x34),
+            (64, 5, 0x08),
+            (80, 0x0a, 0x42),
+        ] {
+            register(&mut levels, at, value, address);
+        }
+        assert_eq!(Blend::read(&levels), Some(Blend::Solid));
+        assert_eq!(Blend::read(&levels[..80]), None);
+    }
+    #[test]
+    fn a_moving_texture_is_a_sheet_or_flows() {
+        let mut sheet = vec![8, 20, 1, 8, 4, 0, 0, 0, 0, 0, 0, 0];
+        sheet.extend([32f32, 22.].map(f32::to_le_bytes).concat());
+        assert_eq!(
+            Motion::read(&sheet).unwrap(),
+            Some(Motion::Sheet([8, 4], 22.))
+        );
+        let mut flow = vec![8u8, 24];
+        flow.resize(16, 0);
+        flow.extend([-0.05f32, 0.01].map(f32::to_le_bytes).concat());
+        assert_eq!(
+            Motion::read(&flow).unwrap(),
+            Some(Motion::Flow(Vec2::new(-0.05, 0.01)))
+        );
+    }
     #[test]
     fn facial_rest_axes_turn_the_lower_lip_forward_and_down() {
         let mut bytes = [0u8; 192];
