@@ -86,6 +86,9 @@ fn slot_mapping_roundtrips() {
             assert_eq!(owner(fighter_slot(i) + j), Some((i, j)));
         }
     }
+    // Inferno's body comes before Charade's.
+    assert_eq!((FIGHTER_IDS[19], fighter_slot(19)), (19, 748));
+    assert_eq!((FIGHTER_IDS[18], fighter_slot(18)), (24, 787));
     assert_eq!(owner(45), None);
     assert_eq!(owner(fighter_slot(24)), None);
 }

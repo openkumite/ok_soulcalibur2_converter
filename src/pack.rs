@@ -1,5 +1,5 @@
 //! A single extraction path for the offline gallery and the engine's VFS.
-use crate::{Fighter, Region, SERIAL, archive, check, fighter_slot, roster};
+use crate::{Fighter, Region, SERIAL, archive, check, roster};
 use anyhow::{Result, ensure};
 use ok_converter_common::disc::Iso;
 use serde_json::json;
@@ -93,10 +93,11 @@ impl Pack {
             "tables.bin",
             &program.read(iso, tables[0]..tables[1])?,
         )?;
+        // ("slot" only counts the rows: readers check it, and it is not where the two mimics' bodies are)
         let roster: Vec<_> = fighters
             .iter()
             .enumerate()
-            .map(|(i, f)| json!({"id":f.id,"name":f.name,"slot":fighter_slot(i)}))
+            .map(|(i, f)| json!({"id":f.id,"name":f.name,"slot":46 + 39 * i}))
             .collect();
         let manifest = json!({"version":1,"serial":SERIAL,"fighters":roster,"records":list,"music":tracks.len(),"movies":movies_index.len()});
         write(
