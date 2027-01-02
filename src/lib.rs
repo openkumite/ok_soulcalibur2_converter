@@ -130,12 +130,21 @@ pub fn roster(iso: &mut Iso) -> Result<Vec<Fighter>> {
 pub const FIGHTER_IDS: [u8; 24] = [
     1, 2, 3, 4, 5, 6, 11, 12, 13, 15, 17, 18, 20, 21, 22, 23, 25, 26, 24, 19, 30, 31, 32, 28,
 ];
+/// The 39 records of a fighter begin here. Inferno's come before Charade's.
 pub const fn fighter_slot(index: usize) -> usize {
-    46 + 39 * index
+    46 + 39 * place(index)
+}
+/// A fighter's place among the bodies, and the fighter at a place.
+const fn place(index: usize) -> usize {
+    match index {
+        18 => 19,
+        19 => 18,
+        _ => index,
+    }
 }
 pub fn owner(slot: usize) -> Option<(usize, usize)> {
     let n = slot.checked_sub(46)?;
-    (n / 39 < FIGHTER_IDS.len()).then_some((n / 39, n % 39))
+    (n / 39 < FIGHTER_IDS.len()).then_some((place(n / 39), n % 39))
 }
 pub const fn portrait_slot(index: usize) -> Option<usize> {
     match index {
